@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	. "github.com/go-playground/assert/v2"
 	"github.com/go-playground/locales/en"
@@ -372,6 +373,40 @@ func TestStructLevelInvalidError(t *testing.T) {
 	Equal(t, fe.ActualTag(), "required")
 	Equal(t, fe.Kind(), reflect.Invalid)
 	Equal(t, fe.Type(), reflect.TypeOf(nil))
+}
+
+func TestStructLevelReportErrorLongFieldNames(t *testing.T) {
+	type Order struct{}
+
+	field := strings.Repeat("a", 256)
+	structField := strings.Repeat("B", 257)
+	validate := New()
+	validate.RegisterStructValidation(func(sl StructLevel) {
+		sl.ReportError("", field, structField, "required", "")
+		sl.ReportError(nil, field+"2", structField+"2", "required", "")
+	}, Order{})
+
+	err := validate.Struct(Order{})
+	NotEqual(t, err, nil)
+	Equal(t, len(err.(ValidationErrors)), 2)
+	AssertError(t, err, "Order."+field, "Order."+structField, field, structField, "required")
+	AssertError(t, err, "Order."+field+"2", "Order."+structField+"2", field+"2", structField+"2", "required")
+}
+
+func TestLongTagName(t *testing.T) {
+	type Order struct {
+		Name *string `validate:"required"`
+	}
+
+	field := strings.Repeat("a", 256)
+	validate := New()
+	validate.RegisterTagNameFunc(func(reflect.StructField) string {
+		return field
+	})
+
+	err := validate.Struct(Order{})
+	NotEqual(t, err, nil)
+	AssertError(t, err, "Order."+field, "Order.Name", field, "Name", "required")
 }
 
 func TestNameNamespace(t *testing.T) {
@@ -3665,6 +3700,54 @@ func TestMapDiveValidation(t *testing.T) {
 	Equal(t, fe.ActualTag(), "gte")
 	Equal(t, fe.Field(), "MyName[Key2]")
 	Equal(t, fe.StructField(), "Map[Key2]")
+}
+
+func TestMapDiveLongFieldNamesWithJSON(t *testing.T) {
+	type Order struct {
+		Items map[string]string `json:"products" validate:"dive,required"`
+	}
+
+	validate := New()
+	validate.RegisterTagNameFunc(func(fld reflect.StructField) string {
+		return fld.Tag.Get("json")
+	})
+
+	key := strings.Repeat("界", 83)
+	err := validate.Struct(Order{Items: map[string]string{key: ""}})
+	NotEqual(t, err, nil)
+	errs := err.(ValidationErrors)
+	Equal(t, len(errs), 1)
+
+	fe := errs[0]
+	Equal(t, len(fe.Field()), 259)
+	Equal(t, len(fe.StructField()), 256)
+	Equal(t, utf8.ValidString(fe.Field()), true)
+	Equal(t, utf8.ValidString(fe.StructField()), true)
+	field := "products[" + key + "]"
+	structField := "Items[" + key + "]"
+	AssertError(t, err, "Order."+field, "Order."+structField, field, structField, "required")
+}
+
+func TestMapDiveLongFieldNames(t *testing.T) {
+	type Order struct {
+		Items map[string]string `validate:"dive,required"`
+	}
+
+	validate := New()
+	for _, size := range []int{255, 256, 257, 512} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			key := strings.Repeat("x", size-len("Items[]"))
+			field := "Items[" + key + "]"
+			order := Order{Items: map[string]string{key: ""}}
+			err := validate.Struct(order)
+			NotEqual(t, err, nil)
+			Equal(t, len(err.(ValidationErrors)), 1)
+			AssertError(t, err, "Order."+field, "Order."+field, field, field, "required")
+
+			order.Items[key] = "ok"
+			Equal(t, validate.Struct(order), nil)
+		})
+	}
 }
 
 func TestArrayDiveValidation(t *testing.T) {
